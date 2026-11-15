@@ -1,0 +1,46 @@
+{
+  "profile_id": "CALIB-CAM-HWY-01-V1",
+  "camera_id": "CAM-HWY-01",
+  "version": "v1.0",
+  "method": "homography_4point",
+  "image_points": [
+    [
+      200.0,
+      140.0
+    ],
+    [
+      640.0,
+      140.0
+    ],
+    [
+      760.0,
+      440.0
+    ],
+    [
+      120.0,
+      440.0
+    ]
+  ],
+  "road_plane_points": [
+    [
+      0.0,
+      30.0
+    ],
+    [
+      7.5,
+      30.0
+    ],
+    [
+      7.5,
+      0.0
+    ],
+    [
+      0.0,
+      0.0
+    ]
+  ],
+  "road_width_m": 7.5,
+  "road_length_m": 30.0,
+  "description": "Calibrated 30-meter longitudinal segment on Highway 01",
+  "validation_status": "validated"
+}
