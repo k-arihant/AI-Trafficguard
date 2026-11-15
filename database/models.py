@@ -1,0 +1,152 @@
+"""SQLAlchemy ORM models for AI TrafficGuard database."""
+
+from datetime import datetime
+from typing import Optional
+from sqlalchemy import (
+    Column,
+    String,
+    Integer,
+    Float,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Text,
+)
+from sqlalchemy.orm import declarative_base, relationship
+
+Base = declarative_base()
+
+
+class Camera(Base):
+    """Monitored camera source record."""
+    __tablename__ = "cameras"
+
+    id = Column(String(50), primary_key=True)
+    camera_name = Column(String(100), nullable=False)
+    location_label = Column(String(100), default="Highway Sector 4")
+    road_segment = Column(String(100), default="Northbound Lane 1-2")
+    camera_type = Column(String(50), default="fixed")  # fixed, moving, uploaded_video
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    videos = relationship("Video", back_populates="camera")
+    observations = relationship("VehicleObservation", back_populates="camera")
+
+
+class Video(Base):
+    """Ingested traffic video metadata and processing state."""
+    __tablename__ = "videos"
+
+    id = Column(String(50), primary_key=True)
+    camera_id = Column(String(50), ForeignKey("cameras.id"), nullable=False)
+    filename = Column(String(255), nullable=False)
+    storage_path = Column(String(500), nullable=False)
+    file_hash = Column(String(64), nullable=False)
+    fps = Column(Float, nullable=False)
+    frame_width = Column(Integer, nullable=False)
+    frame_height = Column(Integer, nullable=False)
+    frame_count = Column(Integer, nullable=False)
+    duration_seconds = Column(Float, nullable=False)
+    uploaded_at = Column(DateTime, default=datetime.utcnow)
+    processing_status = Column(String(50), default="processed")
+
+    camera = relationship("Camera", back_populates="videos")
+    observations = relationship("VehicleObservation", back_populates="video")
+
+
+class VehicleObservation(Base):
+    """Individual vehicle observation record matching Dashboard 1 specification."""
+    __tablename__ = "vehicle_observations"
+
+    id = Column(String(50), primary_key=True)  # e.g. OBS-0001
+    video_id = Column(String(50), ForeignKey("videos.id"), nullable=False)
+    camera_id = Column(String(50), ForeignKey("cameras.id"), nullable=False)
+    track_id = Column(Integer, nullable=False)
+    vehicle_class = Column(String(50), nullable=False)
+    first_seen_timestamp = Column(Float, nullable=False)
+    last_seen_timestamp = Column(Float, nullable=False)
+    
+    # Plate OCR Data
+    plate_raw_text = Column(String(50), nullable=True)
+    plate_clean_text = Column(String(50), nullable=True)
+    plate_reviewed_text = Column(String(50), nullable=True)
+    plate_confidence = Column(Float, nullable=True)
+    
+    # Speed Estimation Data
+    estimated_speed_kmph = Column(Float, nullable=True)
+    speed_quality_status = Column(String(50), default="valid")
+    calibration_profile_id = Column(String(50), nullable=True)
+
+    # Evidence File Paths
+    evidence_image_path = Column(String(500), nullable=True)
+    plate_crop_path = Column(String(500), nullable=True)
+
+    # Review Lifecycle
+    review_status = Column(String(50), default="unreviewed")  # unreviewed, verified, uncertain, rejected
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    video = relationship("Video", back_populates="observations")
+    camera = relationship("Camera", back_populates="observations")
+    violations = relationship("Violation", back_populates="observation")
+
+    def to_dict(self):
+        """Serialize observation to dictionary for Dashboard 1 display."""
+        return {
+            "id": self.id,
+            "video_id": self.video_id,
+            "camera_id": self.camera_id,
+            "track_id": self.track_id,
+            "vehicle_class": self.vehicle_class,
+            "first_seen": round(self.first_seen_timestamp, 2),
+            "last_seen": round(self.last_seen_timestamp, 2),
+            "plate_raw_text": self.plate_raw_text,
+            "plate_clean_text": self.plate_clean_text or "UNREADABLE",
+            "plate_reviewed_text": self.plate_reviewed_text,
+            "plate_confidence": round(self.plate_confidence, 2) if self.plate_confidence else 0.0,
+            "estimated_speed_kmph": round(self.estimated_speed_kmph, 1) if self.estimated_speed_kmph else None,
+            "speed_quality_status": self.speed_quality_status,
+            "review_status": self.review_status,
+            "evidence_image_path": self.evidence_image_path,
+            "plate_crop_path": self.plate_crop_path,
+            "created_at": self.created_at.strftime("%Y-%m-%d %H:%M:%S") if self.created_at else None,
+        }
+
+
+class Violation(Base):
+    """Overspeeding violation case matching Dashboard 2 specification."""
+    __tablename__ = "violations"
+
+    id = Column(String(50), primary_key=True)  # e.g. VIOL-0001
+    observation_id = Column(String(50), ForeignKey("vehicle_observations.id"), nullable=False)
+    speed_kmph = Column(Float, nullable=False)
+    speed_limit_kmph = Column(Float, nullable=False)
+    excess_speed_kmph = Column(Float, nullable=False)
+    event_timestamp = Column(Float, nullable=False)
+    evidence_path = Column(String(500), nullable=True)
+    calibration_profile_id = Column(String(50), nullable=False)
+    measurement_quality = Column(String(50), default="valid")
+    
+    # Reviewer workflow
+    review_status = Column(String(50), default="pending_review")  # pending_review, verified, rejected, needs_re-measurement
+    reviewed_by = Column(String(100), nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
+    review_notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    observation = relationship("VehicleObservation", back_populates="violations")
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "observation_id": self.observation_id,
+            "speed_kmph": round(self.speed_kmph, 1),
+            "speed_limit_kmph": round(self.speed_limit_kmph, 1),
+            "excess_speed_kmph": round(self.excess_speed_kmph, 1),
+            "event_timestamp": round(self.event_timestamp, 2),
+            "measurement_quality": self.measurement_quality,
+            "review_status": self.review_status,
+            "reviewed_by": self.reviewed_by,
+            "reviewed_at": self.reviewed_at.strftime("%Y-%m-%d %H:%M:%S") if self.reviewed_at else None,
+            "review_notes": self.review_notes,
+            "evidence_path": self.evidence_path,
+        }
