@@ -31,10 +31,12 @@ storage/sample_videos/*.mov
 !storage/reports/.gitkeep
 
 # Models & Datasets
-models/*.pt
-models/*.onnx
+models/*
+!models/.gitkeep
 *.pt
 *.onnx
+*.pth
+*.zip
 datasets/
 *.mp4
 *.avi
