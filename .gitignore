@@ -1,0 +1,46 @@
+# Python & Virtual Environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+ENV/
+
+# Jupyter & Colab
+.ipynb_checkpoints/
+*-checkpoint.ipynb
+
+# Secrets & Local Config
+.env
+.env.local
+kaggle.json
+
+# Storage & Large Media Files
+storage/uploads/*
+storage/evidence/*
+storage/reports/*
+storage/sample_videos/*.mp4
+storage/sample_videos/*.avi
+storage/sample_videos/*.mov
+!storage/sample_videos/.gitkeep
+!storage/uploads/.gitkeep
+!storage/evidence/.gitkeep
+!storage/reports/.gitkeep
+
+# Models & Datasets
+models/*.pt
+models/*.onnx
+datasets/
+*.mp4
+*.avi
+*.mov
+
+# Testing & IDEs
+.pytest_cache/
+.coverage
+htmlcov/
+.vscode/
+.idea/
