@@ -33,6 +33,8 @@ storage/sample_videos/*.mov
 # Models & Datasets
 models/*.pt
 models/*.onnx
+*.pt
+*.onnx
 datasets/
 *.mp4
 *.avi
