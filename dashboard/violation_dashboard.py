@@ -9,6 +9,10 @@ from database.connection import (
     update_violation_review,
     get_violation_audit_logs,
     sync_violations_from_observations,
+    perform_registry_lookup,
+    get_violation_registry_lookups,
+    generate_violation_complaint_draft,
+    approve_violation_notice_draft,
 )
 from trafficguard.rules import SpeedLimitRule, SpeedRuleEngine
 
@@ -165,6 +169,9 @@ def _render_case_inspector(df: pd.DataFrame, filtered_df: pd.DataFrame) -> None:
             st.error(f"Case {selected_id} REJECTED.")
             st.rerun()
 
+    st.markdown("---")
+    _render_phase8_registry_and_pdf(row, selected_id, officer_id.strip() or "OFFICER-01")
+
     st.markdown("#### 📜 Case Audit Trail")
     logs = get_violation_audit_logs(selected_id)
     if logs:
@@ -172,6 +179,123 @@ def _render_case_inspector(df: pd.DataFrame, filtered_df: pd.DataFrame) -> None:
         st.dataframe(logs_df, use_container_width=True, hide_index=True)
     else:
         st.caption("No audit log events recorded for this case yet.")
+
+
+def _render_phase8_registry_and_pdf(row: pd.Series, violation_id: str, actor_id: str) -> None:
+    """Render Phase 8 authorized registry lookup and ReportLab complaint PDF draft controls."""
+    st.markdown("#### 🏛️ Authorized Registry Lookup & Complaint PDF Draft")
+    is_verified = row["review_status"] == "verified"
+
+    r_col1, r_col2 = st.columns([1, 1])
+
+    with r_col1:
+        st.markdown("**1. Department Vehicle Registry Lookup**")
+        actor_role = st.selectbox(
+            "Acting Role (RBAC Enforced):",
+            ["officer", "admin", "reviewer", "read_only"],
+            key=f"role_{violation_id}",
+        )
+        adapter_choice = st.selectbox(
+            "Registry Provider Mode:",
+            [
+                "Disabled (Official API Not Configured)",
+                "Synthetic Demo Adapter (Simulation Only)",
+            ],
+            key=f"adapter_{violation_id}",
+        )
+        adapter_mode = "synthetic" if "Synthetic" in adapter_choice else "disabled"
+
+        if not is_verified:
+            st.info("Verify the violation above before requesting a registry lookup or complaint draft.")
+
+        if st.button(
+            "🔍 Request Registry Lookup",
+            key=f"lookup_{violation_id}",
+            disabled=not is_verified,
+            use_container_width=True,
+        ):
+            res = perform_registry_lookup(
+                violation_id=violation_id,
+                requesting_user_id=actor_id,
+                requesting_role=actor_role,
+                adapter_mode=adapter_mode,
+            )
+            if res["status"] == "successful":
+                st.success(f"Lookup successful ({res['provider_name']}): {res['registered_owner_name']}")
+                st.rerun()
+            elif res["status"] == "denied":
+                st.error(res["detail"])
+            else:
+                st.warning(res["detail"])
+
+    with r_col2:
+        st.markdown("**2. Complaint / Evidence PDF Draft (ReportLab)**")
+        pdf_path = row.get("complaint_pdf_path")
+        notice_status = row.get("notice_status", "draft")
+        st.write(f"- **Current Notice Status:** `{str(notice_status).upper()}`")
+        st.write(f"- **Draft PDF Path:** `{pdf_path or 'Not generated yet'}`")
+
+        p1, p2 = st.columns(2)
+        if p1.button(
+            "📄 Generate Draft PDF",
+            key=f"gen_pdf_{violation_id}",
+            disabled=not is_verified,
+            use_container_width=True,
+        ):
+            pdf_res = generate_violation_complaint_draft(
+                violation_id=violation_id,
+                generated_by=actor_id,
+                requesting_role=actor_role,
+            )
+            if pdf_res["status"] == "ok":
+                st.success(f"Generated draft PDF: {pdf_res['pdf_path']}")
+                st.rerun()
+            else:
+                st.error(pdf_res["detail"])
+
+        if p2.button(
+            "✅ Approve Draft",
+            key=f"approve_pdf_{violation_id}",
+            disabled=not (is_verified and pdf_path and os.path.exists(str(pdf_path))),
+            use_container_width=True,
+        ):
+            app_res = approve_violation_notice_draft(
+                violation_id=violation_id,
+                approved_by=actor_id,
+                requesting_role=actor_role,
+            )
+            if app_res["status"] == "ok":
+                st.success("Draft approved for official department dispatch.")
+                st.rerun()
+            else:
+                st.error(app_res["detail"])
+
+        if pdf_path and os.path.exists(str(pdf_path)):
+            with open(str(pdf_path), "rb") as pdf_file:
+                st.download_button(
+                    label="📥 Download Complaint PDF Draft",
+                    data=pdf_file.read(),
+                    file_name=os.path.basename(str(pdf_path)),
+                    mime="application/pdf",
+                    key=f"dl_pdf_{violation_id}",
+                    use_container_width=True,
+                )
+
+    lookups = get_violation_registry_lookups(violation_id)
+    if lookups:
+        st.markdown("**Registry Lookup Audit Records:**")
+        lookups_df = pd.DataFrame(lookups)[
+            [
+                "request_timestamp",
+                "requesting_user_id",
+                "provider_name",
+                "response_status",
+                "registered_owner_name",
+                "access_audit_reference",
+                "is_simulation",
+            ]
+        ]
+        st.dataframe(lookups_df, use_container_width=True, hide_index=True)
 
 
 def render_violation_dashboard() -> None:

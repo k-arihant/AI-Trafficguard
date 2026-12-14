@@ -15,7 +15,15 @@ SRC_DIR = Path(__file__).resolve().parent.parent / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from .models import Base, Camera, Video, VehicleObservation, Violation, AuditLog
+from .models import (
+    Base,
+    Camera,
+    Video,
+    VehicleObservation,
+    Violation,
+    AuditLog,
+    VehicleRegistryLookup,
+)
 
 DB_PATH = Path(__file__).resolve().parent / "trafficguard.db"
 DATABASE_URL = f"sqlite:///{DB_PATH}"
@@ -335,7 +343,7 @@ def load_violations_dataframe(
                 "evidence_path": viol.evidence_path or obs.evidence_image_path,
                 "plate_crop_path": obs.plate_crop_path,
                 "api_lookup_status": viol.api_lookup_status,
-                "registered_owner": viol.registered_owner or "Unavailable (Requires Phase 8 Auth)",
+                "registered_owner": viol.registered_owner or "Unavailable (Requires Authorized Lookup)",
                 "complaint_pdf_path": viol.complaint_pdf_path,
                 "notice_status": viol.notice_status,
             })
@@ -515,4 +523,259 @@ def sync_violations_from_observations(
 
         db.commit()
     return created_count
+
+
+def perform_registry_lookup(
+    violation_id: str,
+    requesting_user_id: str,
+    requesting_role: str = "officer",
+    adapter_mode: str = "disabled",
+) -> Dict[str, Any]:
+    """Execute an RBAC-checked vehicle registry lookup for a verified violation.
+
+    Args:
+        violation_id: Violation identifier (e.g., VIOL-0001).
+        requesting_user_id: User/officer identifier recorded in the audit log.
+        requesting_role: Role name ('officer', 'admin', 'reviewer', 'read_only').
+        adapter_mode: 'disabled' (official API unconfigured) or 'synthetic' (demo only).
+    """
+    from trafficguard.registry import (
+        OfficialDepartmentRegistryAdapter,
+        RegistryLookupRequest,
+        RegistryService,
+        SyntheticMockRegistryAdapter,
+    )
+
+    init_db()
+    adapter = (
+        SyntheticMockRegistryAdapter()
+        if (adapter_mode or "").strip().lower() == "synthetic"
+        else OfficialDepartmentRegistryAdapter()
+    )
+    service = RegistryService(adapter=adapter)
+
+    with SessionLocal() as db:
+        viol = db.query(Violation).filter(Violation.id == violation_id).first()
+        if not viol:
+            return {"status": "failed", "detail": f"Violation {violation_id} not found."}
+
+        obs = db.query(VehicleObservation).filter(VehicleObservation.id == viol.observation_id).first()
+        plate = (obs.plate_reviewed_text or obs.plate_clean_text or "UNREADABLE") if obs else "UNREADABLE"
+
+        request = RegistryLookupRequest(
+            violation_id=violation_id,
+            plate_number=plate,
+            requesting_user_id=requesting_user_id,
+            requesting_role=requesting_role,
+            violation_review_status=viol.review_status,
+        )
+        result = service.execute_lookup(request)
+
+        lookup_row = VehicleRegistryLookup(
+            violation_id=violation_id,
+            plate_submitted=result.plate_submitted,
+            requesting_user_id=requesting_user_id,
+            provider_name=result.provider_name,
+            provider_reference=result.provider_reference,
+            request_timestamp=result.request_timestamp.replace(tzinfo=None),
+            response_timestamp=result.response_timestamp.replace(tzinfo=None),
+            response_status=result.response_status,
+            registered_owner_name=result.registered_owner_name,
+            permitted_vehicle_fields=json.dumps(result.permitted_vehicle_fields),
+            access_audit_reference=result.access_audit_reference,
+            is_simulation=result.is_simulation,
+        )
+        db.add(lookup_row)
+
+        old_lookup_status = viol.api_lookup_status
+        if result.succeeded:
+            viol.api_lookup_status = "successful"
+            viol.registered_owner = result.registered_owner_name
+        elif result.response_status == "unavailable":
+            viol.api_lookup_status = "unavailable"
+        elif result.response_status == "failed":
+            viol.api_lookup_status = "failed"
+
+        db.add(
+            AuditLog(
+                entity_type="violation",
+                entity_id=violation_id,
+                action="REGISTRY_LOOKUP",
+                performed_by=f"{requesting_user_id} ({requesting_role})",
+                old_value=old_lookup_status,
+                new_value=result.response_status,
+                notes=(
+                    f"provider={result.provider_name}, sim={result.is_simulation}, "
+                    f"ref={result.access_audit_reference}"
+                    + (f", detail={result.error_detail}" if result.error_detail else "")
+                ),
+            )
+        )
+        db.commit()
+
+        return {
+            "status": result.response_status,
+            "provider_name": result.provider_name,
+            "provider_reference": result.provider_reference,
+            "registered_owner_name": result.registered_owner_name,
+            "access_audit_reference": result.access_audit_reference,
+            "is_simulation": result.is_simulation,
+            "detail": result.error_detail or "Lookup completed.",
+        }
+
+
+def get_violation_registry_lookups(violation_id: str) -> List[Dict[str, Any]]:
+    """Retrieve all registry lookup audit records for a violation."""
+    init_db()
+    with SessionLocal() as db:
+        rows = (
+            db.query(VehicleRegistryLookup)
+            .filter(VehicleRegistryLookup.violation_id == violation_id)
+            .order_by(VehicleRegistryLookup.request_timestamp.desc())
+            .all()
+        )
+        return [r.to_dict() for r in rows]
+
+
+def generate_violation_complaint_draft(
+    violation_id: str,
+    generated_by: str,
+    requesting_role: str = "officer",
+    output_dir: str = "storage/reports",
+) -> Dict[str, Any]:
+    """Generate a ReportLab complaint PDF draft for a verified violation."""
+    from trafficguard.registry.schema import ALLOWED_REGISTRY_ROLES
+    from trafficguard.reports import ComplaintReportContext, generate_complaint_pdf_draft
+
+    init_db()
+    if (requesting_role or "").strip().lower() not in ALLOWED_REGISTRY_ROLES:
+        return {
+            "status": "denied",
+            "detail": f"Role '{requesting_role}' is not authorized to generate complaint drafts.",
+        }
+
+    with SessionLocal() as db:
+        viol = db.query(Violation).filter(Violation.id == violation_id).first()
+        if not viol:
+            return {"status": "failed", "detail": f"Violation {violation_id} not found."}
+
+        if viol.review_status != "verified":
+            return {
+                "status": "denied",
+                "detail": f"Violation must be 'verified' before generating a complaint draft (status: {viol.review_status}).",
+            }
+
+        obs = db.query(VehicleObservation).filter(VehicleObservation.id == viol.observation_id).first()
+        cam = db.query(Camera).filter(Camera.id == obs.camera_id).first() if obs else None
+        vid = db.query(Video).filter(Video.id == obs.video_id).first() if obs else None
+        latest_lookup = (
+            db.query(VehicleRegistryLookup)
+            .filter(
+                VehicleRegistryLookup.violation_id == violation_id,
+                VehicleRegistryLookup.response_status == "successful",
+            )
+            .order_by(VehicleRegistryLookup.request_timestamp.desc())
+            .first()
+        )
+
+        plate_text = (obs.plate_reviewed_text or obs.plate_clean_text or "UNREADABLE") if obs else "UNREADABLE"
+        ctx = ComplaintReportContext(
+            violation_id=viol.id,
+            observation_id=viol.observation_id,
+            camera_id=cam.id if cam else "UNKNOWN",
+            location_label=cam.location_label if cam else "Unknown Location",
+            road_segment=cam.road_segment if cam else "Unknown Segment",
+            event_timestamp_sec=viol.event_timestamp,
+            vehicle_class=obs.vehicle_class if obs else "unknown",
+            plate_text=plate_text,
+            plate_raw_text=obs.plate_raw_text if obs else None,
+            plate_confidence=float(obs.plate_confidence or 0.0) if obs else 0.0,
+            observation_review_status=obs.review_status if obs else "unreviewed",
+            speed_kmph=viol.speed_kmph,
+            speed_limit_kmph=viol.speed_limit_kmph,
+            excess_speed_kmph=viol.excess_speed_kmph,
+            calibration_profile_id=viol.calibration_profile_id,
+            measurement_quality=viol.measurement_quality,
+            violation_review_status=viol.review_status,
+            reviewed_by=viol.reviewed_by,
+            reviewed_at=viol.reviewed_at.strftime("%Y-%m-%d %H:%M:%S") if viol.reviewed_at else None,
+            review_notes=viol.review_notes,
+            video_filename=vid.filename if vid else "unknown_video",
+            video_file_hash=vid.file_hash if vid else "unavailable",
+            evidence_image_path=viol.evidence_path or (obs.evidence_image_path if obs else None),
+            plate_crop_path=obs.plate_crop_path if obs else None,
+            api_lookup_status=viol.api_lookup_status or "not_requested",
+            registered_owner_name=viol.registered_owner,
+            registry_provider_name=latest_lookup.provider_name if latest_lookup else None,
+            registry_provider_reference=latest_lookup.provider_reference if latest_lookup else None,
+            registry_lookup_timestamp=(
+                latest_lookup.response_timestamp.strftime("%Y-%m-%d %H:%M:%S")
+                if latest_lookup and latest_lookup.response_timestamp
+                else None
+            ),
+            registry_is_simulation=bool(latest_lookup.is_simulation) if latest_lookup else False,
+            notice_status=viol.notice_status or "draft",
+            generated_by=generated_by,
+        )
+
+        pdf_filename = f"complaint_{viol.id.lower()}.pdf"
+        output_path = str(Path(output_dir) / pdf_filename)
+        generated_path = generate_complaint_pdf_draft(ctx, output_path=output_path)
+
+        viol.complaint_pdf_path = generated_path
+        db.add(
+            AuditLog(
+                entity_type="violation",
+                entity_id=violation_id,
+                action="PDF_DRAFT_GENERATED",
+                performed_by=f"{generated_by} ({requesting_role})",
+                old_value=None,
+                new_value=generated_path,
+                notes=f"Notice status: {viol.notice_status}",
+            )
+        )
+        db.commit()
+        return {"status": "ok", "pdf_path": generated_path}
+
+
+def approve_violation_notice_draft(
+    violation_id: str,
+    approved_by: str,
+    requesting_role: str = "officer",
+) -> Dict[str, Any]:
+    """Approve a generated complaint draft for official dispatch (does not auto-issue)."""
+    from trafficguard.registry.schema import ALLOWED_REGISTRY_ROLES
+
+    init_db()
+    if (requesting_role or "").strip().lower() not in ALLOWED_REGISTRY_ROLES:
+        return {
+            "status": "denied",
+            "detail": f"Role '{requesting_role}' is not authorized to approve complaint drafts.",
+        }
+
+    with SessionLocal() as db:
+        viol = db.query(Violation).filter(Violation.id == violation_id).first()
+        if not viol:
+            return {"status": "failed", "detail": f"Violation {violation_id} not found."}
+        if viol.review_status != "verified" or not viol.complaint_pdf_path:
+            return {
+                "status": "denied",
+                "detail": "Violation must be verified and have a generated complaint PDF draft before approval.",
+            }
+
+        old_notice = viol.notice_status
+        viol.notice_status = "approved"
+        db.add(
+            AuditLog(
+                entity_type="notice",
+                entity_id=violation_id,
+                action="NOTICE_DRAFT_APPROVED",
+                performed_by=f"{approved_by} ({requesting_role})",
+                old_value=old_notice,
+                new_value="approved",
+                notes="Draft approved by officer; ready for official department dispatch.",
+            )
+        )
+        db.commit()
+        return {"status": "ok", "notice_status": "approved"}
 

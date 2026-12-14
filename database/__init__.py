@@ -1,6 +1,14 @@
 """Database module for AI TrafficGuard."""
 
-from .models import Base, Camera, Video, VehicleObservation, Violation, AuditLog
+from .models import (
+    Base,
+    Camera,
+    Video,
+    VehicleObservation,
+    Violation,
+    AuditLog,
+    VehicleRegistryLookup,
+)
 from .connection import (
     DB_PATH,
     init_db,
@@ -13,6 +21,10 @@ from .connection import (
     update_violation_review,
     get_violation_audit_logs,
     sync_violations_from_observations,
+    perform_registry_lookup,
+    get_violation_registry_lookups,
+    generate_violation_complaint_draft,
+    approve_violation_notice_draft,
 )
 
 __all__ = [
@@ -22,6 +34,7 @@ __all__ = [
     "VehicleObservation",
     "Violation",
     "AuditLog",
+    "VehicleRegistryLookup",
     "init_db",
     "get_db",
     "seed_camera",
@@ -32,4 +45,8 @@ __all__ = [
     "update_violation_review",
     "get_violation_audit_logs",
     "sync_violations_from_observations",
+    "perform_registry_lookup",
+    "get_violation_registry_lookups",
+    "generate_violation_complaint_draft",
+    "approve_violation_notice_draft",
 ]

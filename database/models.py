@@ -192,3 +192,39 @@ class AuditLog(Base):
             "created_at": self.created_at.strftime("%Y-%m-%d %H:%M:%S") if self.created_at else None,
         }
 
+
+class VehicleRegistryLookup(Base):
+    """Audit-tracked department registry lookup records (Phase 8)."""
+    __tablename__ = "vehicle_registry_lookups"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    violation_id = Column(String(50), ForeignKey("violations.id"), nullable=False)
+    plate_submitted = Column(String(50), nullable=False)
+    requesting_user_id = Column(String(100), nullable=False)
+    provider_name = Column(String(100), nullable=False)
+    provider_reference = Column(String(100), nullable=True)
+    request_timestamp = Column(DateTime, nullable=False)
+    response_timestamp = Column(DateTime, nullable=False)
+    response_status = Column(String(50), nullable=False)  # successful, unavailable, denied, failed
+    registered_owner_name = Column(String(255), nullable=True)
+    permitted_vehicle_fields = Column(Text, nullable=True)  # JSON serialized permitted fields
+    access_audit_reference = Column(String(120), nullable=False)
+    is_simulation = Column(Boolean, default=False)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "violation_id": self.violation_id,
+            "plate_submitted": self.plate_submitted,
+            "requesting_user_id": self.requesting_user_id,
+            "provider_name": self.provider_name,
+            "provider_reference": self.provider_reference,
+            "request_timestamp": self.request_timestamp.strftime("%Y-%m-%d %H:%M:%S") if self.request_timestamp else None,
+            "response_timestamp": self.response_timestamp.strftime("%Y-%m-%d %H:%M:%S") if self.response_timestamp else None,
+            "response_status": self.response_status,
+            "registered_owner_name": self.registered_owner_name,
+            "permitted_vehicle_fields": self.permitted_vehicle_fields,
+            "access_audit_reference": self.access_audit_reference,
+            "is_simulation": self.is_simulation,
+        }
+
