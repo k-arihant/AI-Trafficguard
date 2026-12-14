@@ -4,7 +4,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Status: Phase 9 Complete](https://img.shields.io/badge/Status-Phase%209%20Complete-brightgreen.svg)]()
+[![Status: Phase 10 Complete](https://img.shields.io/badge/Status-Phase%2010%20Complete-brightgreen.svg)]()
 
 AI TrafficGuard is an automated computer vision and case-management system designed for traffic-camera monitoring, overspeeding detection, vehicle tracking, license plate recognition, and authoritative fine reconciliation.
 
@@ -114,4 +114,22 @@ with VideoReader("storage/sample_videos/traffic_sample.mp4") as reader:
 - [x] **Phase 7**: Dashboard 2 — Overspeeding Cases & Complaint Review Workflow (`SpeedRuleEngine`, `QualityGate`, `AuditLog`, and reviewer console).
 - [x] **Phase 8**: Authorized registry adapter (`RegistryService`, official/synthetic adapters, RBAC) & ReportLab `DRAFT — NOT ISSUED` PDF notice drafts.
 - [x] **Phase 9**: Dashboard 3 — Fine & Payment Tracking Ledger (`Notice`, `Payment`, `PaymentReconciliationService`, authoritative balance tracking).
-- [ ] **Phase 10**: Integrated end-to-end system validation & reporting.
+- [x] **Phase 10**: Integrated end-to-end system validation, FastAPI backend (`backend/main.py`) with server-side RBAC, documentation (`docs/`), and full test suite.
+
+---
+
+## 🖥️ Running the Dashboards & FastAPI Backend
+
+1. **Launch the Streamlit Operational Hub (Dashboards 1, 2 & 3)**:
+   ```bash
+   streamlit run dashboard/app.py
+   ```
+2. **Launch the FastAPI Backend**:
+   ```bash
+   uvicorn backend.main:app --reload
+   ```
+3. **Run the Full Test Suite**:
+   ```bash
+   pytest -v
+   ```
+4. **Documentation**: See [`docs/architecture.md`](docs/architecture.md), [`docs/data_dictionary.md`](docs/data_dictionary.md), [`docs/api_contracts.md`](docs/api_contracts.md), and [`docs/evaluation.md`](docs/evaluation.md).

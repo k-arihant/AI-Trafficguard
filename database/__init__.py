@@ -33,6 +33,8 @@ from .connection import (
     load_fines_ledger_dataframe,
     compute_fines_summary,
     get_notice_payments,
+    get_observation_by_id,
+    get_violation_by_id,
 )
 
 __all__ = [
@@ -65,4 +67,6 @@ __all__ = [
     "load_fines_ledger_dataframe",
     "compute_fines_summary",
     "get_notice_payments",
+    "get_observation_by_id",
+    "get_violation_by_id",
 ]

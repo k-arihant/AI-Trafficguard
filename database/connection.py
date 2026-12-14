@@ -1157,3 +1157,41 @@ def get_notice_payments(notice_id: str) -> List[Dict[str, Any]]:
         )
         return [r.to_dict() for r in rows]
 
+
+def get_observation_by_id(observation_id: str) -> Optional[Dict[str, Any]]:
+    """Return a single vehicle observation record by exact ID."""
+    init_db()
+    with SessionLocal() as db:
+        obs = db.query(VehicleObservation).filter(VehicleObservation.id == observation_id).first()
+        return obs.to_dict() if obs else None
+
+
+def get_violation_by_id(violation_id: str) -> Optional[Dict[str, Any]]:
+    """Return a single violation case by exact ID, including observation and camera context."""
+    init_db()
+    with SessionLocal() as db:
+        row = (
+            db.query(Violation, VehicleObservation, Camera)
+            .join(VehicleObservation, Violation.observation_id == VehicleObservation.id)
+            .join(Camera, VehicleObservation.camera_id == Camera.id)
+            .filter(Violation.id == violation_id)
+            .first()
+        )
+        if not row:
+            return None
+        viol, obs, cam = row
+        payload = viol.to_dict()
+        payload.update(
+            {
+                "camera_id": cam.id,
+                "location_label": cam.location_label,
+                "road_segment": cam.road_segment,
+                "vehicle_class": obs.vehicle_class,
+                "plate_text": obs.plate_reviewed_text or obs.plate_clean_text or "UNREADABLE",
+                "plate_raw_text": obs.plate_raw_text,
+                "plate_confidence": round(obs.plate_confidence, 2) if obs.plate_confidence else 0.0,
+                "plate_crop_path": obs.plate_crop_path,
+            }
+        )
+        return payload
+
