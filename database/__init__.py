@@ -8,6 +8,8 @@ from .models import (
     Violation,
     AuditLog,
     VehicleRegistryLookup,
+    Notice,
+    Payment,
 )
 from .connection import (
     DB_PATH,
@@ -25,6 +27,12 @@ from .connection import (
     get_violation_registry_lookups,
     generate_violation_complaint_draft,
     approve_violation_notice_draft,
+    load_issuable_violations_dataframe,
+    issue_official_notice,
+    reconcile_notice_payment,
+    load_fines_ledger_dataframe,
+    compute_fines_summary,
+    get_notice_payments,
 )
 
 __all__ = [
@@ -35,6 +43,8 @@ __all__ = [
     "Violation",
     "AuditLog",
     "VehicleRegistryLookup",
+    "Notice",
+    "Payment",
     "init_db",
     "get_db",
     "seed_camera",
@@ -49,4 +59,10 @@ __all__ = [
     "get_violation_registry_lookups",
     "generate_violation_complaint_draft",
     "approve_violation_notice_draft",
+    "load_issuable_violations_dataframe",
+    "issue_official_notice",
+    "reconcile_notice_payment",
+    "load_fines_ledger_dataframe",
+    "compute_fines_summary",
+    "get_notice_payments",
 ]

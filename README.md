@@ -4,7 +4,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Status: Phase 8 Complete](https://img.shields.io/badge/Status-Phase%208%20Complete-brightgreen.svg)]()
+[![Status: Phase 9 Complete](https://img.shields.io/badge/Status-Phase%209%20Complete-brightgreen.svg)]()
 
 AI TrafficGuard is an automated computer vision and case-management system designed for traffic-camera monitoring, overspeeding detection, vehicle tracking, license plate recognition, and authoritative fine reconciliation.
 
@@ -113,5 +113,5 @@ with VideoReader("storage/sample_videos/traffic_sample.mp4") as reader:
 - [x] **Phase 6**: Dashboard 1 — Vehicle Monitoring Dashboard (Streamlit & SQLite DB with officer review actions).
 - [x] **Phase 7**: Dashboard 2 — Overspeeding Cases & Complaint Review Workflow (`SpeedRuleEngine`, `QualityGate`, `AuditLog`, and reviewer console).
 - [x] **Phase 8**: Authorized registry adapter (`RegistryService`, official/synthetic adapters, RBAC) & ReportLab `DRAFT — NOT ISSUED` PDF notice drafts.
-- [ ] **Phase 9**: Dashboard 3 — Fine & Payment Tracking Ledger.
+- [x] **Phase 9**: Dashboard 3 — Fine & Payment Tracking Ledger (`Notice`, `Payment`, `PaymentReconciliationService`, authoritative balance tracking).
 - [ ] **Phase 10**: Integrated end-to-end system validation & reporting.

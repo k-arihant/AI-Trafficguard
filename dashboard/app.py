@@ -9,9 +9,15 @@ import streamlit as st
 WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(WORKSPACE_ROOT))
 
-from database.connection import init_db, load_observations_dataframe, load_violations_dataframe
+from database.connection import (
+    init_db,
+    load_fines_ledger_dataframe,
+    load_observations_dataframe,
+    load_violations_dataframe,
+)
 from dashboard.vehicle_dashboard import render_vehicle_monitoring_dashboard
 from dashboard.violation_dashboard import render_violation_dashboard
+from dashboard.payment_dashboard import render_payment_dashboard
 
 # Configure page settings
 st.set_page_config(
@@ -69,12 +75,15 @@ def main():
     # Query database stats for sidebar
     df = load_observations_dataframe()
     viol_df = load_violations_dataframe()
+    fines_df = load_fines_ledger_dataframe()
     total_obs = len(df)
     total_viols = len(viol_df)
+    total_notices = len(fines_df)
     st.sidebar.write(f"- **Active Camera:** `CAM-HWY-01`")
     st.sidebar.write(f"- **Database:** SQLite (`trafficguard.db`)")
     st.sidebar.write(f"- **Total Observations:** `{total_obs}`")
     st.sidebar.write(f"- **Flagged Violations:** `{total_viols}`")
+    st.sidebar.write(f"- **Issued Notices:** `{total_notices}`")
     st.sidebar.write(f"- **Core Pipeline:** OpenCV + YOLOv8 + ByteTrack")
 
     st.sidebar.markdown("---")
@@ -88,13 +97,7 @@ def main():
         render_violation_dashboard()
 
     elif selected_page == "💳 Dashboard 3: Fine & Payment Ledger":
-        st.title("💳 Dashboard 3: Fine & Payment Reconciliation")
-        st.info("Dashboard 3 is scheduled for implementation in Phase 9.")
-        st.markdown(
-            "This ledger records issued notices, tracking status across "
-            "`paid`, `pending`, `overdue`, `disputed`, and `cancelled`, "
-            "with authoritative payment source reconciliation."
-        )
+        render_payment_dashboard()
 
     elif selected_page == "⚙️ Camera Calibration & Settings":
         st.title("⚙️ Camera Calibration & Geometric Setup")

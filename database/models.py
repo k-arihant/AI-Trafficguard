@@ -228,3 +228,75 @@ class VehicleRegistryLookup(Base):
             "is_simulation": self.is_simulation,
         }
 
+
+class Notice(Base):
+    """Issued fine / violation notice record matching Dashboard 3 specification."""
+    __tablename__ = "notices"
+
+    id = Column(String(50), primary_key=True)  # e.g. NTC-0001
+    violation_id = Column(String(50), ForeignKey("violations.id"), nullable=False, unique=True)
+    official_notice_number = Column(String(100), nullable=False, unique=True)
+    notice_type = Column(String(50), default="overspeeding_notice")
+    amount = Column(Float, nullable=False)
+    currency = Column(String(10), default="INR")
+    issued_at = Column(DateTime, nullable=False)
+    due_at = Column(DateTime, nullable=False)
+    notice_status = Column(String(50), default="issued")  # issued, served, disputed, cancelled
+    pdf_path = Column(String(500), nullable=True)
+    approved_by = Column(String(100), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    payments = relationship("Payment", back_populates="notice")
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "violation_id": self.violation_id,
+            "official_notice_number": self.official_notice_number,
+            "notice_type": self.notice_type,
+            "amount": round(self.amount, 2),
+            "currency": self.currency,
+            "issued_at": self.issued_at.strftime("%Y-%m-%d %H:%M:%S") if self.issued_at else None,
+            "due_at": self.due_at.strftime("%Y-%m-%d %H:%M:%S") if self.due_at else None,
+            "notice_status": self.notice_status,
+            "pdf_path": self.pdf_path,
+            "approved_by": self.approved_by,
+        }
+
+
+class Payment(Base):
+    """Fine payment and authoritative reconciliation record (Phase 9)."""
+    __tablename__ = "payments"
+
+    id = Column(String(50), primary_key=True)  # e.g. PAY-0001
+    notice_id = Column(String(50), ForeignKey("notices.id"), nullable=False)
+    amount = Column(Float, nullable=False, default=0.0)
+    payment_status = Column(String(50), default="pending")
+    payment_reference = Column(String(120), nullable=True)
+    payment_provider = Column(String(100), nullable=True)
+    paid_at = Column(DateTime, nullable=True)
+    reconciled_at = Column(DateTime, nullable=True)
+    reconciliation_source = Column(String(80), nullable=False, default="system_issue")
+    is_authoritative = Column(Boolean, default=False)
+    recorded_by = Column(String(100), nullable=False)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    notice = relationship("Notice", back_populates="payments")
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "notice_id": self.notice_id,
+            "amount": round(self.amount, 2),
+            "payment_status": self.payment_status,
+            "payment_reference": self.payment_reference,
+            "payment_provider": self.payment_provider,
+            "paid_at": self.paid_at.strftime("%Y-%m-%d %H:%M:%S") if self.paid_at else None,
+            "reconciled_at": self.reconciled_at.strftime("%Y-%m-%d %H:%M:%S") if self.reconciled_at else None,
+            "reconciliation_source": self.reconciliation_source,
+            "is_authoritative": self.is_authoritative,
+            "recorded_by": self.recorded_by,
+            "notes": self.notes,
+        }
+

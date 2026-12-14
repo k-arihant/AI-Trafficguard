@@ -5,7 +5,7 @@ import sys
 import json
 from pathlib import Path
 from typing import Generator, List, Dict, Any, Optional
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import pandas as pd
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker, Session
@@ -23,6 +23,8 @@ from .models import (
     Violation,
     AuditLog,
     VehicleRegistryLookup,
+    Notice,
+    Payment,
 )
 
 DB_PATH = Path(__file__).resolve().parent / "trafficguard.db"
@@ -778,4 +780,380 @@ def approve_violation_notice_draft(
         )
         db.commit()
         return {"status": "ok", "notice_status": "approved"}
+
+
+def load_issuable_violations_dataframe() -> pd.DataFrame:
+    """Return verified, draft-approved violations that do not yet have an issued notice."""
+    init_db()
+    with SessionLocal() as db:
+        issued_viol_ids = {row[0] for row in db.query(Notice.violation_id).all()}
+        rows = (
+            db.query(Violation, VehicleObservation)
+            .join(VehicleObservation, Violation.observation_id == VehicleObservation.id)
+            .filter(
+                Violation.review_status == "verified",
+                Violation.notice_status == "approved",
+            )
+            .all()
+        )
+        records = []
+        for viol, obs in rows:
+            if viol.id in issued_viol_ids:
+                continue
+            plate = obs.plate_reviewed_text or obs.plate_clean_text or "UNREADABLE"
+            records.append(
+                {
+                    "violation_id": viol.id,
+                    "vehicle_class": obs.vehicle_class,
+                    "plate_text": plate,
+                    "speed_kmph": round(viol.speed_kmph, 1),
+                    "excess_speed_kmph": round(viol.excess_speed_kmph, 1),
+                    "complaint_pdf_path": viol.complaint_pdf_path,
+                }
+            )
+        return pd.DataFrame(records)
+
+
+def issue_official_notice(
+    violation_id: str,
+    official_notice_number: str,
+    amount: float,
+    issued_by: str,
+    requesting_role: str = "officer",
+    due_days: int = 30,
+    currency: str = "INR",
+) -> Dict[str, Any]:
+    """Issue an official fine notice for an officer-approved violation draft."""
+    from trafficguard.payments import ALLOWED_PAYMENT_ROLES
+
+    init_db()
+    if (requesting_role or "").strip().lower() not in ALLOWED_PAYMENT_ROLES:
+        return {
+            "status": "denied",
+            "detail": f"Role '{requesting_role}' is not authorized to issue official notices.",
+        }
+
+    notice_num = (official_notice_number or "").strip().upper()
+    if not notice_num:
+        return {"status": "invalid", "detail": "Official notice number is required."}
+    if amount <= 0:
+        return {"status": "invalid", "detail": "Notice fine amount must be greater than zero."}
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    due = now + timedelta(days=max(1, int(due_days)))
+
+    with SessionLocal() as db:
+        viol = db.query(Violation).filter(Violation.id == violation_id).first()
+        if not viol:
+            return {"status": "failed", "detail": f"Violation {violation_id} not found."}
+        if viol.review_status != "verified" or viol.notice_status != "approved":
+            return {
+                "status": "denied",
+                "detail": "Violation must be verified and have an approved notice draft before issuance.",
+            }
+
+        existing = db.query(Notice).filter(Notice.violation_id == violation_id).first()
+        if existing:
+            return {"status": "exists", "notice_id": existing.id, "detail": "Notice already issued for this violation."}
+
+        dup_num = db.query(Notice).filter(Notice.official_notice_number == notice_num).first()
+        if dup_num:
+            return {"status": "invalid", "detail": f"Official notice number '{notice_num}' already exists."}
+
+        notice_id = f"NTC-{viol.id.replace('VIOL-', '')}"
+        notice = Notice(
+            id=notice_id,
+            violation_id=violation_id,
+            official_notice_number=notice_num,
+            notice_type="overspeeding_notice",
+            amount=round(float(amount), 2),
+            currency=currency.upper(),
+            issued_at=now,
+            due_at=due,
+            notice_status="issued",
+            pdf_path=viol.complaint_pdf_path,
+            approved_by=issued_by,
+        )
+        db.add(notice)
+        viol.notice_status = "issued"
+
+        db.add(
+            AuditLog(
+                entity_type="notice",
+                entity_id=notice_id,
+                action="NOTICE_ISSUED",
+                performed_by=f"{issued_by} ({requesting_role})",
+                old_value="approved",
+                new_value=f"issued ({notice_num}, {currency} {amount:.2f})",
+                notes=f"Linked to {violation_id}; due {due.strftime('%Y-%m-%d')}",
+            )
+        )
+        db.commit()
+        return {"status": "ok", "notice_id": notice_id, "official_notice_number": notice_num}
+
+
+def _derive_notice_payment_state(
+    notice: Notice,
+    payments: List[Payment],
+    now: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Compute authoritative vs unverified payment metrics and display status for a notice."""
+    from trafficguard.payments import compute_authoritative_balance
+
+    current_time = now or datetime.now(timezone.utc).replace(tzinfo=None)
+    records = [{"amount": p.amount, "payment_status": p.payment_status, "is_authoritative": p.is_authoritative} for p in payments]
+    confirmed_paid, outstanding = compute_authoritative_balance(notice.amount, records)
+    unverified_pending = any(p.payment_status == "manually_recorded_unverified" for p in payments)
+    unverified_amount = round(
+        sum(p.amount for p in payments if p.payment_status == "manually_recorded_unverified"),
+        2,
+    )
+
+    last_auth_payment = next(
+        (p for p in sorted(payments, key=lambda x: x.created_at or current_time, reverse=True) if p.is_authoritative),
+        None,
+    )
+    last_any_payment = (
+        sorted(payments, key=lambda x: x.created_at or current_time, reverse=True)[0]
+        if payments
+        else None
+    )
+
+    if notice.notice_status == "cancelled":
+        display_status = "cancelled"
+        outstanding = 0.0
+    elif notice.notice_status == "disputed":
+        display_status = "disputed"
+    elif confirmed_paid >= round(notice.amount, 2) and notice.amount > 0:
+        display_status = "paid"
+    elif unverified_pending and confirmed_paid == 0.0:
+        display_status = "manually_recorded_unverified"
+    elif confirmed_paid > 0:
+        display_status = "partially_paid"
+    elif notice.due_at and current_time > notice.due_at:
+        display_status = "overdue"
+    else:
+        display_status = "pending"
+
+    return {
+        "confirmed_paid": confirmed_paid,
+        "outstanding_balance": outstanding,
+        "unverified_amount": unverified_amount,
+        "has_unverified_manual": unverified_pending,
+        "payment_status": display_status,
+        "payment_reference": last_any_payment.payment_reference if last_any_payment else None,
+        "reconciliation_source": last_any_payment.reconciliation_source if last_any_payment else "none",
+        "last_checked": (
+            last_auth_payment.reconciled_at.strftime("%Y-%m-%d %H:%M:%S")
+            if last_auth_payment and last_auth_payment.reconciled_at
+            else None
+        ),
+        "updated_by": last_any_payment.recorded_by if last_any_payment else notice.approved_by,
+    }
+
+
+def reconcile_notice_payment(
+    notice_id: str,
+    submitted_amount: float,
+    requested_status: str,
+    reconciliation_source: str,
+    payment_reference: Optional[str],
+    actor_id: str,
+    actor_role: str = "officer",
+    payment_provider: str = "DEPARTMENT_TREASURY",
+    notes: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Reconcile a fine payment or administrative notice status via authoritative rules."""
+    from trafficguard.payments import (
+        PaymentReconciliationRequest,
+        PaymentReconciliationService,
+        compute_authoritative_balance,
+    )
+
+    init_db()
+    service = PaymentReconciliationService()
+
+    with SessionLocal() as db:
+        notice = db.query(Notice).filter(Notice.id == notice_id).first()
+        if not notice:
+            return {"status": "failed", "detail": f"Notice {notice_id} not found."}
+
+        existing_payments = db.query(Payment).filter(Payment.notice_id == notice_id).all()
+        already_paid, _ = compute_authoritative_balance(
+            notice.amount,
+            [{"amount": p.amount, "payment_status": p.payment_status, "is_authoritative": p.is_authoritative} for p in existing_payments],
+        )
+
+        req = PaymentReconciliationRequest(
+            notice_id=notice_id,
+            notice_amount=notice.amount,
+            already_confirmed_paid=already_paid,
+            submitted_amount=float(submitted_amount),
+            requested_status=requested_status,
+            reconciliation_source=reconciliation_source,
+            payment_reference=payment_reference,
+            payment_provider=payment_provider,
+            actor_id=actor_id,
+            actor_role=actor_role,
+            notes=notes,
+        )
+        res = service.reconcile(req)
+        if not res.accepted:
+            return {"status": res.resulting_payment_status, "detail": res.detail}
+
+        now = res.reconciled_at.replace(tzinfo=None)
+        pay_count = db.query(Payment).count() + 1
+        pay_id = f"PAY-{notice_id.replace('NTC-', '')}-{pay_count:03d}"
+
+        recorded_amount = (
+            res.confirmed_amount_delta
+            if res.is_authoritative
+            else round(float(submitted_amount), 2)
+        )
+        payment = Payment(
+            id=pay_id,
+            notice_id=notice_id,
+            amount=recorded_amount,
+            payment_status=res.resulting_payment_status,
+            payment_reference=(payment_reference or "").strip() or None,
+            payment_provider=payment_provider,
+            paid_at=now if res.resulting_payment_status in {"paid", "partially_paid"} else None,
+            reconciled_at=now if res.is_authoritative else None,
+            reconciliation_source=reconciliation_source,
+            is_authoritative=res.is_authoritative,
+            recorded_by=actor_id,
+            notes=notes,
+        )
+        db.add(payment)
+
+        if res.resulting_notice_status:
+            notice.notice_status = res.resulting_notice_status
+            viol = db.query(Violation).filter(Violation.id == notice.violation_id).first()
+            if viol:
+                viol.notice_status = res.resulting_notice_status
+
+        db.add(
+            AuditLog(
+                entity_type="notice",
+                entity_id=notice_id,
+                action="PAYMENT_RECONCILED" if res.is_authoritative else "MANUAL_PAYMENT_RECORDED",
+                performed_by=f"{actor_id} ({actor_role})",
+                old_value=f"confirmed_paid={already_paid:.2f}",
+                new_value=f"status={res.resulting_payment_status}, amount={recorded_amount:.2f}, auth={res.is_authoritative}",
+                notes=res.detail,
+            )
+        )
+        db.commit()
+        return {
+            "status": "ok",
+            "payment_id": pay_id,
+            "payment_status": res.resulting_payment_status,
+            "is_authoritative": res.is_authoritative,
+            "detail": res.detail,
+        }
+
+
+def load_fines_ledger_dataframe(
+    search_query: Optional[str] = None,
+    status_filter: Optional[str] = None,
+) -> pd.DataFrame:
+    """Load the joined Dashboard 3 fines & payment tracking ledger."""
+    init_db()
+    with SessionLocal() as db:
+        notices = db.query(Notice).order_by(Notice.issued_at.desc()).all()
+        records = []
+        for notice in notices:
+            viol = db.query(Violation).filter(Violation.id == notice.violation_id).first()
+            obs = (
+                db.query(VehicleObservation).filter(VehicleObservation.id == viol.observation_id).first()
+                if viol
+                else None
+            )
+            payments = db.query(Payment).filter(Payment.notice_id == notice.id).all()
+            state = _derive_notice_payment_state(notice, payments)
+            plate = (obs.plate_reviewed_text or obs.plate_clean_text or "UNREADABLE") if obs else "UNREADABLE"
+
+            records.append(
+                {
+                    "id": notice.id,
+                    "violation_id": notice.violation_id,
+                    "official_notice_number": notice.official_notice_number,
+                    "plate_text": plate,
+                    "vehicle_class": obs.vehicle_class if obs else "unknown",
+                    "currency": notice.currency,
+                    "amount": round(notice.amount, 2),
+                    "confirmed_paid": state["confirmed_paid"],
+                    "outstanding_balance": state["outstanding_balance"],
+                    "unverified_amount": state["unverified_amount"],
+                    "payment_status": state["payment_status"],
+                    "notice_status": notice.notice_status,
+                    "issue_date": notice.issued_at.strftime("%Y-%m-%d"),
+                    "due_date": notice.due_at.strftime("%Y-%m-%d"),
+                    "payment_reference": state["payment_reference"] or "N/A",
+                    "reconciliation_source": state["reconciliation_source"],
+                    "last_checked": state["last_checked"] or "Pending",
+                    "updated_by": state["updated_by"],
+                }
+            )
+
+    df = pd.DataFrame(records)
+    if df.empty:
+        return df
+
+    if status_filter and status_filter.lower() != "all":
+        df = df[df["payment_status"] == status_filter.lower()]
+
+    if search_query:
+        sq = search_query.strip().upper()
+        df = df[
+            df["id"].str.upper().str.contains(sq, na=False)
+            | df["violation_id"].str.upper().str.contains(sq, na=False)
+            | df["official_notice_number"].str.upper().str.contains(sq, na=False)
+            | df["plate_text"].str.upper().str.contains(sq, na=False)
+        ]
+
+    return df
+
+
+def compute_fines_summary() -> Dict[str, Any]:
+    """Compute authoritative Dashboard 3 aggregate metrics."""
+    df = load_fines_ledger_dataframe()
+    if df.empty:
+        return {
+            "total_notices": 0,
+            "paid_notices": 0,
+            "pending_notices": 0,
+            "overdue_notices": 0,
+            "disputed_cancelled_notices": 0,
+            "unverified_manual_notices": 0,
+            "total_issued_amount": 0.0,
+            "total_confirmed_received": 0.0,
+            "outstanding_balance": 0.0,
+        }
+
+    non_cancelled = df[df["payment_status"] != "cancelled"]
+    return {
+        "total_notices": int(len(df)),
+        "paid_notices": int((df["payment_status"] == "paid").sum()),
+        "pending_notices": int(df["payment_status"].isin(["pending", "partially_paid"]).sum()),
+        "overdue_notices": int((df["payment_status"] == "overdue").sum()),
+        "disputed_cancelled_notices": int(df["payment_status"].isin(["disputed", "cancelled"]).sum()),
+        "unverified_manual_notices": int((df["payment_status"] == "manually_recorded_unverified").sum()),
+        "total_issued_amount": round(float(non_cancelled["amount"].sum()), 2),
+        "total_confirmed_received": round(float(df["confirmed_paid"].sum()), 2),
+        "outstanding_balance": round(float(non_cancelled["outstanding_balance"].sum()), 2),
+    }
+
+
+def get_notice_payments(notice_id: str) -> List[Dict[str, Any]]:
+    """Return payment and reconciliation records for a notice."""
+    init_db()
+    with SessionLocal() as db:
+        rows = (
+            db.query(Payment)
+            .filter(Payment.notice_id == notice_id)
+            .order_by(Payment.created_at.desc())
+            .all()
+        )
+        return [r.to_dict() for r in rows]
 
