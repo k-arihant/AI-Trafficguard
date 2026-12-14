@@ -17,6 +17,9 @@ ENV/
 .env
 .env.local
 kaggle.json
+*.db
+*.sqlite
+*.sqlite3
 
 # Storage & Large Media Files
 storage/uploads/*

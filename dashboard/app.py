@@ -9,8 +9,9 @@ import streamlit as st
 WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(WORKSPACE_ROOT))
 
-from database.connection import init_db, load_observations_dataframe
+from database.connection import init_db, load_observations_dataframe, load_violations_dataframe
 from dashboard.vehicle_dashboard import render_vehicle_monitoring_dashboard
+from dashboard.violation_dashboard import render_violation_dashboard
 
 # Configure page settings
 st.set_page_config(
@@ -67,10 +68,13 @@ def main():
     
     # Query database stats for sidebar
     df = load_observations_dataframe()
+    viol_df = load_violations_dataframe()
     total_obs = len(df)
+    total_viols = len(viol_df)
     st.sidebar.write(f"- **Active Camera:** `CAM-HWY-01`")
     st.sidebar.write(f"- **Database:** SQLite (`trafficguard.db`)")
     st.sidebar.write(f"- **Total Observations:** `{total_obs}`")
+    st.sidebar.write(f"- **Flagged Violations:** `{total_viols}`")
     st.sidebar.write(f"- **Core Pipeline:** OpenCV + YOLOv8 + ByteTrack")
 
     st.sidebar.markdown("---")
@@ -81,13 +85,7 @@ def main():
         render_vehicle_monitoring_dashboard()
 
     elif selected_page == "🚨 Dashboard 2: Overspeeding & Cases":
-        st.title("🚨 Dashboard 2: Overspeeding Cases & Complaint Preparation")
-        st.info("Dashboard 2 is scheduled for implementation in Phase 7.")
-        st.markdown(
-            "This workflow organizes vehicles exceeding configured road speed limits, "
-            "reviews calibration profiles, requests authorized vehicle registry lookups, "
-            "and prepares official ReportLab complaint PDF drafts for officer review."
-        )
+        render_violation_dashboard()
 
     elif selected_page == "💳 Dashboard 3: Fine & Payment Ledger":
         st.title("💳 Dashboard 3: Fine & Payment Reconciliation")

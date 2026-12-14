@@ -127,10 +127,17 @@ class Violation(Base):
     measurement_quality = Column(String(50), default="valid")
     
     # Reviewer workflow
-    review_status = Column(String(50), default="pending_review")  # pending_review, verified, rejected, needs_re-measurement
+    review_status = Column(String(50), default="pending_review")  # pending_review, verified, rejected, needs_remeasurement
     reviewed_by = Column(String(100), nullable=True)
     reviewed_at = Column(DateTime, nullable=True)
     review_notes = Column(Text, nullable=True)
+
+    # Department API & Notice Lifecycle (Phases 7, 8, 9)
+    api_lookup_status = Column(String(50), default="not_requested")  # not_requested, authorized, successful, unavailable, failed
+    registered_owner = Column(String(255), nullable=True)
+    complaint_pdf_path = Column(String(500), nullable=True)
+    notice_status = Column(String(50), default="draft")  # draft, approved, issued, served, cancelled, disputed
+
     created_at = Column(DateTime, default=datetime.utcnow)
 
     observation = relationship("VehicleObservation", back_populates="violations")
@@ -143,10 +150,45 @@ class Violation(Base):
             "speed_limit_kmph": round(self.speed_limit_kmph, 1),
             "excess_speed_kmph": round(self.excess_speed_kmph, 1),
             "event_timestamp": round(self.event_timestamp, 2),
+            "calibration_profile_id": self.calibration_profile_id,
             "measurement_quality": self.measurement_quality,
             "review_status": self.review_status,
             "reviewed_by": self.reviewed_by,
             "reviewed_at": self.reviewed_at.strftime("%Y-%m-%d %H:%M:%S") if self.reviewed_at else None,
             "review_notes": self.review_notes,
             "evidence_path": self.evidence_path,
+            "api_lookup_status": self.api_lookup_status,
+            "registered_owner": self.registered_owner,
+            "complaint_pdf_path": self.complaint_pdf_path,
+            "notice_status": self.notice_status,
+            "created_at": self.created_at.strftime("%Y-%m-%d %H:%M:%S") if self.created_at else None,
         }
+
+
+class AuditLog(Base):
+    """Immutable audit trail for reviewer decisions, plate corrections, and notice lifecycle."""
+    __tablename__ = "audit_logs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    entity_type = Column(String(50), nullable=False)  # violation, observation, notice
+    entity_id = Column(String(50), nullable=False)
+    action = Column(String(50), nullable=False)  # STATUS_CHANGE, PLATE_CORRECTION, NOTE_ADDED, SPEED_REMEASURED
+    performed_by = Column(String(100), nullable=False)
+    old_value = Column(Text, nullable=True)
+    new_value = Column(Text, nullable=True)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "entity_type": self.entity_type,
+            "entity_id": self.entity_id,
+            "action": self.action,
+            "performed_by": self.performed_by,
+            "old_value": self.old_value,
+            "new_value": self.new_value,
+            "notes": self.notes,
+            "created_at": self.created_at.strftime("%Y-%m-%d %H:%M:%S") if self.created_at else None,
+        }
+
